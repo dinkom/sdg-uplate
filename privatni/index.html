@@ -11,7 +11,17 @@
 <link rel="stylesheet" href="../common.css">
 <style>
 main{padding-bottom:70px}
+[hidden]{display:none!important}
 .search{margin:6px 0 4px}
+.calbar{display:flex;gap:10px;align-items:center;background:#e3b23c1f;border:1px solid #e3b23c66;border-radius:12px;padding:10px 12px;margin:8px 0;font-size:14px}
+.calbar span{flex:1}
+.calbar button{padding:8px 12px;font-size:14px}
+.calstat{display:flex;gap:10px;align-items:center}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:0 0 10px}
+.dot.ok{background:var(--ok)}.dot.warn{background:var(--gold)}.dot.bad{background:var(--bad)}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px;word-break:break-all;background:var(--card2);padding:8px 10px;border-radius:8px;margin-top:4px}
+ol.steps{margin:6px 0 0;padding-left:20px;color:var(--muted);font-size:14px}
+ol.steps li{margin:4px 0}
 ul.list li.cl{cursor:pointer}
 .who b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .who span{color:var(--muted);font-size:13px;display:block}
@@ -60,6 +70,7 @@ dialog{max-height:92vh;overflow:auto}
 <main>
   <!-- POLAZNICI -->
   <section class="view on" id="v-list">
+    <div class="calbar" hidden></div>
     <input class="search" id="q" placeholder="Traži polaznika…" autocomplete="off">
     <div class="card"><ul class="list" id="clients"></ul></div>
   </section>
@@ -79,10 +90,17 @@ dialog{max-height:92vh;overflow:auto}
 
   <!-- RASPORED -->
   <section class="view" id="v-sched">
+    <div class="calbar" hidden></div>
     <h2>Nadolazeći</h2>
     <div class="card"><div id="upcoming"></div></div>
     <h2>Zadnjih 14 dana</h2>
     <div class="card"><div id="recent"></div></div>
+  </section>
+  <!-- POSTAVKE -->
+  <section class="view" id="v-set">
+    <h2>Google kalendar</h2>
+    <div class="card" id="calCard"></div>
+    <div class="hint" style="text-align:center;margin:18px 0" id="ver"></div>
   </section>
 </main>
 
@@ -91,6 +109,7 @@ dialog{max-height:92vh;overflow:auto}
 <nav>
   <button class="on" data-v="list">Polaznici</button>
   <button data-v="sched">Raspored</button>
+  <button data-v="set">Postavke</button>
 </nav>
 
 <!-- dijalog: polaznik -->
@@ -154,8 +173,9 @@ dialog{max-height:92vh;overflow:auto}
 
 <div class="toast" id="toast"></div>
 
+<script src="gcal.js"></script>
 <script>
-const VERSION = '1.0';
+const VERSION = '1.1';
 const KEY = 'sdg-privatni-v1';
 const $ = s => document.querySelector(s);
 const pad = n => String(n).padStart(2, '0');
@@ -176,7 +196,7 @@ function load() {
   try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && Array.isArray(d.clients)) return { clients: d.clients, packages: d.packages || [], sessions: d.sessions || [] }; } catch (e) {}
   return { clients: [], packages: [], sessions: [] };
 }
-function persist() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { toast('Greška pri spremanju!'); } }
+function persist() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { toast('Greška pri spremanju!'); } GCal.schedule(); }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
 // Raspodjela treninga po paketima: kronološki, najstariji paket prvi.
@@ -220,7 +240,8 @@ let view = 'list', curClient = null;
 function route() {
   const h = location.hash.slice(1);
   if (h.startsWith('c=')) { curClient = h.slice(2); view = db.clients.some(c => c.id === curClient) ? 'client' : 'list'; }
-  else view = h === 'sched' ? 'sched' : 'list';
+  else view = h === 'sched' || h === 'set' ? h : 'list';
+  $('#fab').hidden = view === 'set';
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + view));
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === (view === 'client' ? 'list' : view)));
   render(); scrollTo(0, 0);
@@ -239,6 +260,7 @@ function sessRow(s, x, showName) {
 }
 
 function render() {
+  if (typeof renderCal === 'function') try { renderCal(); } catch (e) {}
   $('#back').setAttribute('href', view === 'client' ? '#' : '../');
   const q = $('#q').value.trim().toLowerCase();
   if (view === 'list') {
@@ -420,7 +442,88 @@ function armDelete(sel, fn) {
 let tt;
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 2600); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+// ---------- Google kalendar ----------
+GCal.init({
+  items: () => {
+    const out = [];
+    db.clients.forEach(c => {
+      const a = alloc(c.id);
+      a.sessions.forEach(s => {
+        const x = a.bySess[s.id];
+        const pkg = x === 'unpaid' ? 'Bez paketa' : x && x.pk ? (x.pk.size === 1 ? 'Single' : `Paket ${x.pk.size}: ${x.n}/${x.pk.size}`) : '';
+        out.push({ id: s.id, ts: s.ts, name: c.name, notes: s.notes || '', cancelled: !!s.cancelled, pkg });
+      });
+    });
+    return out;
+  },
+  onChange: () => renderCal(),
+});
+const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'upravo' : m < 60 ? `prije ${m} min` : new Date(t).toLocaleString('hr-HR', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+function renderCal() {
+  const g = GCal.state();
+  // traka u Polaznicima/Rasporedu: samo kad nešto čeka
+  const showBar = g.enabled && g.pending > 0 && !g.busy && (g.needsLogin || g.lastError);
+  document.querySelectorAll('.calbar').forEach(el => {
+    el.hidden = !showBar;
+    if (showBar) el.innerHTML = g.needsLogin
+      ? `<span>Kalendar: ${g.pending} ${g.pending === 1 ? 'promjena čeka' : 'promjena čeka'} prijavu.</span><button class="primary" data-cal="sync">Prijavi se</button>`
+      : `<span>Kalendar: ${esc(g.lastError)}</span><button class="ghost" data-cal="sync">Pokušaj</button>`;
+  });
+  if (view !== 'set') return;
+  let dot, line;
+  if (!g.clientId) { dot = ''; line = 'Nije postavljeno'; }
+  else if (!g.enabled) { dot = ''; line = 'Nije povezano'; }
+  else if (g.busy) { dot = 'warn'; line = 'Šaljem promjene…'; }
+  else if (g.lastError) { dot = 'bad'; line = g.lastError; }
+  else if (g.pending && g.needsLogin) { dot = 'warn'; line = `${g.pending} promjena čeka prijavu`; }
+  else if (g.pending) { dot = 'warn'; line = `${g.pending} promjena na čekanju`; }
+  else { dot = 'ok'; line = g.lastSync ? `Sve poslano · ${ago(g.lastSync)}` : 'Povezano'; }
+  const durOpts = [30, 45, 60, 75, 90, 120].map(m => `<option value="${m}" ${m === g.duration ? 'selected' : ''}>${m} min</option>`).join('');
+  $('#calCard').innerHTML = `
+    <div class="calstat"><span class="dot ${dot}"></span><b style="flex:1">${esc(line)}</b></div>
+    ${g.email && g.enabled ? `<div class="hint">Račun: ${esc(g.email)} · kalendar „SDG Privatni"</div>` : ''}
+    <div class="hint">Svi treninzi iz ove aplikacije upisuju se u zaseban Google kalendar „SDG Privatni". Promjene termina, bilješki, otkazivanja i brisanja prenose se same. Kalendar se ne čita — uređuj samo ovdje.</div>
+    ${g.clientId ? `
+      <div class="btns">
+        ${g.enabled ? `<button class="ghost" data-cal="off">Prekini vezu</button><button class="primary" data-cal="sync">${g.needsLogin ? 'Prijavi se' : 'Sinkroniziraj sada'}</button>`
+                    : `<button class="primary" data-cal="on">Poveži Google kalendar</button>`}
+      </div>
+      <label style="margin-top:14px">Trajanje treninga u kalendaru</label>
+      <select id="calDur">${durOpts}</select>
+      <details style="margin-top:14px"><summary class="hint" style="cursor:pointer">Tehničke postavke</summary>
+        <label style="margin-top:8px">Google Client ID</label><input id="calCid" value="${esc(g.clientId)}" autocomplete="off">
+        <div class="btns"><button class="ghost" data-cal="cid">Spremi Client ID</button></div>
+        <label style="margin-top:8px">Redirect URI (za Google Cloud)</label><div class="mono">${esc(g.redirectUri)}</div>
+      </details>`
+    : `
+      <ol class="steps"><li>U Google Cloudu napravi OAuth klijent tipa <b>Web application</b>.</li><li>Kao <b>Authorized redirect URI</b> upiši točno:</li></ol>
+      <div class="mono">${esc(g.redirectUri)}</div>
+      <div class="btns"><button class="ghost" data-cal="copy">Kopiraj URI</button></div>
+      <label style="margin-top:12px">Google Client ID</label>
+      <input id="calCid" placeholder="123…apps.googleusercontent.com" autocomplete="off">
+      <div class="btns"><button class="primary" data-cal="cid">Spremi</button></div>`}`;
+  const dur = $('#calDur'); if (dur) dur.onchange = () => { GCal.setDuration(+dur.value); toast('Trajanje promijenjeno — ažuriram kalendar'); };
+  $('#ver').textContent = `Privatni v${VERSION}`;
+}
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-cal]'); if (!b) return;
+  const a = b.dataset.cal;
+  if (a === 'cid') {
+    const v = $('#calCid').value.trim();
+    if (!/\.apps\.googleusercontent\.com$/.test(v)) return toast('To ne izgleda kao Client ID');
+    GCal.setClientId(v); toast('Client ID spremljen');
+  }
+  else if (a === 'copy') { navigator.clipboard && navigator.clipboard.writeText(GCal.state().redirectUri).then(() => toast('Kopirano'), () => toast('Označi i kopiraj ručno')); }
+  else if (a === 'on') GCal.connect();
+  else if (a === 'off') { GCal.disconnect(); toast('Veza prekinuta — kalendar ostaje kakav jest'); }
+  else if (a === 'sync') GCal.syncNow();
+});
+
+const cameBack = GCal.handleRedirect();   // mora prije routera (Google vraća token u #)
 route();
+renderCal();
+if (cameBack && GCal.state().tokenOk) toast('Google kalendar povezan');
+GCal.schedule(cameBack ? 300 : 1500);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('../sw.js', { scope: '../' }).catch(() => {});
 </script>
 </body>
