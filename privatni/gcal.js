@@ -8,14 +8,16 @@
   const API = 'https://www.googleapis.com/calendar/v3';
   const TZ = 'Europe/Zagreb';
   const AUTO_GAP = 10 * 60 * 1000;   // tiha prijava najviše jednom u 10 min
+  // OAuth klijent "SDG Alati web" (Google Cloud projekt sdg-alati-517723). Client ID nije tajna.
+  const DEFAULT_CLIENT_ID = '1030380099134-0e2ftdmo3g657vhnajg3ha22q7mibre7.apps.googleusercontent.com';
 
   let st = load(), getItems = () => [], onChange = () => {}, running = false, again = false, timer = null;
 
   function load() {
-    try { const s = JSON.parse(localStorage.getItem(STORE)); if (s) return Object.assign(defaults(), s); } catch (e) {}
+    try { const s = JSON.parse(localStorage.getItem(STORE)); if (s) { const o = Object.assign(defaults(), s); if (!o.clientId) o.clientId = DEFAULT_CLIENT_ID; return o; } } catch (e) {}
     return defaults();
   }
-  function defaults() { return { clientId: '', email: '', token: '', exp: 0, calId: '', synced: {}, duration: 60, enabled: false, lastSync: 0, lastError: '', needsLogin: false, lastAuto: 0, busy: false }; }
+  function defaults() { return { clientId: DEFAULT_CLIENT_ID, email: '', token: '', exp: 0, calId: '', synced: {}, duration: 60, enabled: false, lastSync: 0, lastError: '', needsLogin: false, lastAuto: 0, busy: false }; }
   function save() { try { localStorage.setItem(STORE, JSON.stringify(Object.assign({}, st, { busy: false }))); } catch (e) {} onChange(); }
 
   const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
